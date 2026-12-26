@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 260" role="img" aria-labelledby="title">
+  <title id="title">Crips — blue lowrider lettering</title>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#328eff"/>
+      <stop offset=".55" stop-color="#1455de"/>
+      <stop offset="1" stop-color="#062c97"/>
+    </linearGradient>
+    <path id="script" d="M164 95C227 19 129 17 73 105C11 203 97 245 181 150
+      C210 118 216 76 200 91C176 116 227 103 248 99
+      C185 213 260 174 287 117L295 101
+      C235 211 321 169 353 95L292 224
+      M342 120C415 35 427 141 366 161C332 172 346 141 373 153
+      C417 177 453 103 467 80
+      C460 101 494 128 462 147C441 160 426 142 446 137C462 131 491 160 541 100
+      M313 65L308 74"/>
+    <path id="star" d="M0-26Q3-3 20 0Q3 3 0 26Q-3 3-20 0Q-3-3 0-26"/>
+  </defs>
+  <g stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <use href="#script" transform="translate(3 7)" stroke="#071f58" stroke-width="45"/>
+    <use href="#script" stroke="#092c87" stroke-width="44"/>
+    <use href="#script" stroke="white" stroke-width="37"/>
+    <use href="#script" stroke="url(#blue)" stroke-width="25"/>
+  </g>
+  <path fill="#1255dc" d="M66 245Q135 200 285 194L275 214Q142 211 66 245M336 193Q440 187 548 155Q477 196 328 210Z"/>
+  <g fill="#287fff" stroke="white" stroke-width="2">
+    <use href="#star" x="240" y="48"/>
+    <use href="#star" x="534" y="47"/>
+    <use href="#star" transform="translate(562 63) scale(.48)"/>
+  </g>
+</svg>

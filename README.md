@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/assets/blood.svg" alt="Blood" width="320">
+<img src="docs/assets/crips.svg" alt="Crips" width="460">
 
-**A stupidly fast language for building anything.**
+**The only fork of Blood that had to change colors before it could merge.**
 
-[Website](https://blood-lang.org) · [Get started](#get-started) · [Guide](docs/guide/README.md) · [Examples](examples/README.md)
+[Blood website](https://blood-lang.org) · [Get started](#get-started) · [Guide](docs/guide/README.md) · [Examples](examples/README.md)
 
 </div>
 
@@ -14,13 +14,23 @@
   <a href="README.zht.md">繁體中文</a>
 </p>
 
-https://github.com/user-attachments/assets/57507bdd-90f0-4909-9957-9301376fa681
+## Welcome to the C block
+
+**Crips** is a West Coast parody fork of [Blood](https://github.com/anomalyco/blood), a systems language that compiles to native code and WebAssembly. We gave it a blue paint job and dropped the suspension. Pop the hood and the compiler still says `blood`.
+
+Yes, we tried changing every B to a C. The first build produced a `cool` instead of a `bool`. Nobody could agree whether that was true or false.
+
+### Neighborhood rules
+
+- **Respect the block.** Every task you start in a scope has to make it home before the closing brace.
+- **Know who owns the ride.** The compiler checks ownership before it hands you the keys.
+- **Take the side streets.** Incremental checks skip work you already did. If only the 405 supported caching.
 
 > [!WARNING]
 > **Blood is early pre-alpha and will change a lot, with no backward compatibility before 1.0.**
 > The ownership checker has [known gaps](.github/SECURITY.md#what-blood-does-and-doesnt-protect). The cryptography and TLS are unaudited. **Do not use them in production.**
 
-Blood is a systems programming language. It compiles to native code and WebAssembly.
+## Under the hood
 
 - **Incremental checks.** `blood check` reuses earlier results, and `blood test` skips tests whose results can't have changed. In Blood's own 3.6 million lines, checking a one-line change to a compiler function took about 0.2 seconds.
 - **Easy to test.** Functions list the services they use, such as the file system or the clock, so tests can replace them. The compiler resolves service calls at compile time.
@@ -34,7 +44,7 @@ Blood is a systems programming language. It compiles to native code and WebAssem
 
 ## Get started
 
-Run these commands in a terminal:
+The installer gets the upstream Blood toolchain. To take it around the block, run
 
 ```sh
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh &&
@@ -151,7 +161,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 To run the app:
 
 ```sh
-git clone https://github.com/anomalyco/blood && cd blood
+git clone https://github.com/Yoda-Man/crips.git && cd crips
 blood run ui.checklist.main
 ```
 
@@ -234,6 +244,6 @@ The `blood` command builds, checks, lints, tests, benchmarks and profiles code. 
 
 ## Issues and license
 
-Bug reports and ideas are welcome in [issues](https://github.com/anomalyco/blood/issues). We're not taking outside pull requests. Report security problems [privately](.github/SECURITY.md).
+For bugs in the language or compiler, see [upstream issues](https://github.com/anomalyco/blood/issues). Report security problems [privately](.github/SECURITY.md).
 
 Blood is [MIT licensed](LICENSE).

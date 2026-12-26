@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/blood.svg" alt="Blood" width="320">
+<img src="docs/assets/crips.svg" alt="Crips" width="460">
 
 **一门快得离谱、能构建一切的语言。**
 
