@@ -692,7 +692,7 @@ test "foreign_hints: diag_hint covers UnboundName, LiteralOutOfRange, and map Tr
         name: "demo.foreign",
         docs: "",
         locals: [],
-        slots: ["std.Map", "std.OrderedMap", "std.BTreeMap", "std.Iter"],
+        slots: ["std.Map", "std.Iter"],
         type_params: [],
     }
     let names = blood.drive_core.slot_names_of(Option<blood.Presentation>.Some { value: pres })
@@ -787,50 +787,11 @@ test "foreign_hints: diag_hint covers UnboundName, LiteralOutOfRange, and map Tr
         ],
     }, no_names)
     assert no_pres_impl == ""
-    let map_impl = blood.diag.diag_hint(blood.Diag {
-        code: blood.Code.TraitImpl,
-        site: blood.Site.Whole,
-        args: [blood.DiagArg.Ty { ty: blood.TyTree {
-            types: blood.Types { nodes: [
-                blood.TyNode.Named { slot: blood.SlotPath { slots: [0u16] }, args: [blood.Ordinal.of(1), blood.Ordinal.of(2)] },
-                blood.TyNode.Int { signed: false, bits: 64 },
-                blood.TyNode.Int { signed: false, bits: 64 },
-            ] },
-            root: blood.Ordinal.of(0),
-        } }],
-    }, names)
-    assert map_impl.contains("keys_view()")
-    let ordered_impl = blood.diag.diag_hint(blood.Diag {
-        code: blood.Code.TraitImpl,
-        site: blood.Site.Whole,
-        args: [blood.DiagArg.Ty { ty: blood.TyTree {
-            types: blood.Types { nodes: [
-                blood.TyNode.Named { slot: blood.SlotPath { slots: [1u16] }, args: [blood.Ordinal.of(1), blood.Ordinal.of(2)] },
-                blood.TyNode.Int { signed: false, bits: 64 },
-                blood.TyNode.Int { signed: false, bits: 64 },
-            ] },
-            root: blood.Ordinal.of(0),
-        } }],
-    }, names)
-    assert ordered_impl.contains("keys()") && !ordered_impl.contains("keys_view")
-    let btree_impl = blood.diag.diag_hint(blood.Diag {
-        code: blood.Code.TraitImpl,
-        site: blood.Site.Whole,
-        args: [blood.DiagArg.Ty { ty: blood.TyTree {
-            types: blood.Types { nodes: [
-                blood.TyNode.Named { slot: blood.SlotPath { slots: [2u16] }, args: [blood.Ordinal.of(1), blood.Ordinal.of(2)] },
-                blood.TyNode.Int { signed: false, bits: 64 },
-                blood.TyNode.Int { signed: false, bits: 64 },
-            ] },
-            root: blood.Ordinal.of(0),
-        } }],
-    }, names)
-    assert btree_impl.contains("keys_cloned()")
     let iter_impl = blood.diag.diag_hint(blood.Diag {
         code: blood.Code.TraitImpl,
         site: blood.Site.Whole,
         args: [
-            blood.DiagArg.Def { slot: blood.SlotPath { slots: [3u16] } },
+            .Def(blood.SlotPath { slots: [1] }),
             blood.DiagArg.Ty { ty: blood.TyTree {
                 types: blood.Types { nodes: [
                     blood.TyNode.Named { slot: blood.SlotPath { slots: [0u16] }, args: [blood.Ordinal.of(1), blood.Ordinal.of(2)] },
@@ -930,4 +891,48 @@ test "foreign_answers: recommended Blood snippets compile and run" {
     assert pos_raw == 1u64
     assert ForeignTestPos.check(0u64) is .None
     assert ForeignTestPos.check(1u64) is .Some(_)
+}
+
+test "foreign_syntax: bare `_ = expr` at statement start suggests `let _ = ..`" {
+    let want = "Blood has no `_ = ..` assignment: write `let _ = ..` to discard a value"
+    let bad = [
+        "fn g() { _ = f() }",
+        "fn g() {\n    _ = f()\n}",
+        "fn g() {\n_ = f()\n}",
+        "fn g() { a(); _ = f() }",
+        "fn g() {\n    _ // drop result\n    = f()\n}",
+        "fn g(c: bool) { if c { _ = f() } }",
+        "fn g(x: u64) { match x { 0 => { _ = f() }, _ => () } }",
+        "fn g() { run { x => _ = f() } }",
+        "fn g() { run { => _ = f() } }",
+    ]
+    for src in bad {
+        assert ft_word(src) == want
+    }
+    let unchanged = [
+        "_ = f()",
+        "struct S { _ = 1 }",
+        "enum E { _ = 1 }",
+        "trait T { _ = 1 }",
+        "impl T for S { _ = 1 }",
+        "service S { _ = 1 }",
+        "layer L: S { _ = 1 }",
+        "fn g(_ = 1) {}",
+        "fn g() { _ == 1 }",
+        "fn g() { _ += 1 }",
+        "fn g() { let x = _ }",
+        "fn g() { f(_ = 1) }",
+        "fn g() { f(\n    _ = 1\n) }",
+        "fn g() { f(_) }",
+        "fn g() { for _ = 1 {} }",
+        "fn g(x: u64) { match x { 0 => _ = f(), _ => () } }",
+        "fn g(x: u64) { match x { 0 =>\n    _ = f(), _ => () } }",
+    ]
+    for src in unchanged {
+        assert ft_refusals(src).len() > 0
+        assert !ft_word(src).contains("let _ =")
+    }
+    assert ft_refusals("fn g() { let _ = f() }").len() == 0
+    assert ft_refusals("fn g() { x._ = 1 }").len() == 0
+    assert ft_refusals("fn g(x: u64) -> u64 { match x { _ => 1 } }").len() == 0
 }

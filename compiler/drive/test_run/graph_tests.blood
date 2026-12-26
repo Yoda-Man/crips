@@ -1,0 +1,129 @@
+/// Tests for test-root discovery and classification in `graph.blood`.
+namespace blood.drive
+
+test "bare blood test runs user tests under std/ directories and skips pkg std" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemProcess } {
+        let dir = std.os.temp_dir(sse_tmp(), "blood-test-std-pkg")?
+        defer { std.os.remove_all(dir) ?? () }
+        let disk = blood.drive_core.system_disk()
+        let id = blood.emit.BinaryIdentity.from_hash(blood.query.cd_hash(79), "")?
+
+        // 1. Workspace with a real `std` package and a user `app` holding `std/` and `vendor/std/`.
+        let ws = "$dir/ws"
+        std.os.mkdir_all("$ws/std")?
+        std.os.mkdir_all("$ws/app/std")?
+        std.os.mkdir_all("$ws/app/vendor/std")?
+        std.sys.Fs.write("$ws/workspace.blood", std.bytes.of_str("Workspace { members: [\"std\", \"app\"] }\n"))?
+        std.sys.Fs.write("$ws/std/package.blood", std.bytes.of_str("Package { name: \"std\", trust: .Std }\n"))?
+        std.sys.Fs.write("$ws/std/core.blood", std.bytes.of_str(KF_ASSERTS_SHIM))?
+        std.sys.Fs.write("$ws/std/rt.blood", std.bytes.of_str("namespace std.rt\npub fn buf_flush() {}\n"))?
+        std.sys.Fs.write("$ws/std/s_tests.blood", std.bytes.of_str("namespace std\ntest \"stdlib_case\" { assert 1u64 == 1u64 }\n"))?
+        std.sys.Fs.write("$ws/app/package.blood", std.bytes.of_str("Package { name: \"app\" }\n"))?
+        std.sys.Fs.write("$ws/app/std/u_tests.blood", std.bytes.of_str("namespace app\ntest \"nested_std_case\" { assert 1u64 == 1u64 }\n"))?
+        std.sys.Fs.write("$ws/app/vendor/std/v_tests.blood", std.bytes.of_str("namespace app\ntest \"vendor_std_case\" { assert 1u64 == 1u64 }\n"))?
+
+        let lib = QueryStd {}
+        let cases: Vec<(Vec<str>, Vec<str>)> = [
+            ([], ["app.nested_std_case", "app.vendor_std_case"]),
+            (["."], ["app.nested_std_case", "app.vendor_std_case"]),
+            (["std/"], ["std.stdlib_case"]),
+        ]
+        for (targets, want) in cases {
+            let req = TestRequest { targets: targets.clone(), list: true }
+            let prof = blood.drive_core.RunProfile.off()
+            let listed = k2_test_checkout(mut disk, kv_inv(dir, req, false), req, ws, ws, mut lib, id, mut prof)?
+            assert listed.ok
+            assert blood.sorted<str>(kv_choice_names(listed).view_of()) == want
+        }
+
+        // 2. Standalone user package with a mounted std-store and a failing test under `src/std/`
+        //    plus a passing test under `vendor/std/`: bare `blood test` must run both and fail.
+        let solo_dir = "$dir/solo"
+        std.os.mkdir_all(solo_dir)?
+        kf_seed_std(solo_dir)?
+        let app = "$solo_dir/app"
+        std.os.mkdir_all("$app/src/std")?
+        std.os.mkdir_all("$app/vendor/std")?
+        std.sys.Fs.write("$app/package.blood", std.bytes.of_str("Package { name: \"app\", version: \"0.1.0\" }\n"))?
+        std.sys.Fs.write("$app/src/std/nested_tests.blood", std.bytes.of_str("namespace app\ntest \"src_std_fails\" { assert 1u64 == 2u64 }\n"))?
+        std.sys.Fs.write("$app/vendor/std/v_tests.blood", std.bytes.of_str("namespace app\ntest \"vendor_std_ok\" { assert 1u64 == 1u64 }\n"))?
+        let ran = kv_run(mut disk, solo_dir, app, TestRequest {}, false)?
+        assert !ran.ok && ran.picked == 2 && ran.passed == 1 && ran.failed == 1
+    }
+}
+
+test "k2_retired skips decoding unrelated or suite-covered forms and memoizes per path" {
+    provide { std.os.Libc, std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            std.sys.Fs.make_dir_all("/cache")?
+            let cuts = blood.store_v2.Cuts {}
+            blood.store_v2.initialize("/store", blood.query.K2_WRITER, "main", mut cuts)?
+            let delta = kp_program([
+                ("src/foo/stale.blood", "namespace app; pub fn stale() {}"),
+                ("src/foo/pair.blood", "namespace app; pub fn first() {}\npub fn second() {}"),
+            ])
+            let pin = kp_prepare(delta)?
+            let entries = qv2_entries(mut pin.owner)?
+            let edits: Vec<blood_core.EditOp> = []
+            for e in entries {
+                if e.name.label == "stale" || e.name.label == "second" {
+                    let bad = blood.store_v2.indexed_form([255u8], [])?
+                    edits.push(.UpdateDef {
+                        id: e.id, body: blood_core.DefDraft { form: bad, slots: [] },
+                    })
+                }
+            }
+            assert edits.len() == 2
+            let stamp = blood.query.ingest_k2(mut pin.owner, move edits)?
+            // Keep `first` before `second` so decoding `src/foo/pair.blood` memoizes `first`.
+            let ordered: Vec<V2Decl> = []
+            for d in pin.decls { if d.name.label != "second" { ordered.push(d.clone()) } }
+            for d in pin.decls { if d.name.label == "second" { ordered.push(d.clone()) } }
+            let catalog = pack_catalog_with(
+                StdOverlay {}, move CheckoutCatalog { declarations: move ordered, runtime: [] },
+            )
+            assert save_catalog("/cache", .Some(stamp), move catalog).miss is .None
+            let q = blood.query.QueryRequest { cache_dir: "/cache", ..pin.q.clone() }
+            let suite_root = kp_root(50, "app.t", "src/foo/foo_tests.blood", .Plain)
+
+            // Unrelated target and suite-covered directory both skip the corrupt retired form.
+            let def_req = TestRequest {}
+            let other: Vec<K2TargetArg> = [
+                k2_target_arg("src/bar/bar_tests.blood", "src/bar/bar_tests.blood"),
+            ]
+            let other_ret = k2_retired(mut pin.owner, q, [], other, def_req)?
+            assert other_ret.len() == 3
+            let dir_arg: Vec<K2TargetArg> = [k2_target_arg("src/foo", "src/foo")]
+            let dir_ret = k2_retired(mut pin.owner, q, [suite_root], dir_arg, def_req)?
+            assert dir_ret.len() == 3
+
+            // Memoizing per path decodes `first` once and skips corrupt `second` in the same file.
+            let pair_arg: Vec<K2TargetArg> = [
+                k2_target_arg("src/foo/pair.blood", "src/foo/pair.blood"),
+            ]
+            let pair_ret = k2_retired(mut pin.owner, q, [], pair_arg, def_req)?
+            assert pair_ret.len() == 3
+
+            // A live explicit `.Test` file skips retired form reads unless `--all-reaching` is set.
+            let stale_arg: Vec<K2TargetArg> = [
+                k2_target_arg("src/foo/stale.blood", "src/foo/stale.blood"),
+            ]
+            let live_batch: Vec<K2TestRoot> = [
+                K2TestRoot {
+                    test_file: true,
+                    ..kp_root(51, "app.live", "src/foo/stale.blood", .Plain)
+                },
+            ]
+            assert k2_retired(mut pin.owner, q, live_batch, stale_arg, def_req)?.len() == 3
+            let all_req = TestRequest { all_reaching: true }
+            let all_res = try k2_retired(mut pin.owner, q, live_batch, stale_arg, all_req)
+            assert all_res is .Err { error: HostRefusal { text, .. } }
+                && text == "invalid retired K2 member"
+
+            // Directly targeting the corrupt file without live test roots decodes and refuses it.
+            let stale_res = try k2_retired(mut pin.owner, q, [], stale_arg, def_req)
+            assert stale_res is .Err { error: HostRefusal { text, .. } }
+                && text == "invalid retired K2 member"
+        }
+    }
+}

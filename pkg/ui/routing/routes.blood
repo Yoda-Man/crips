@@ -106,12 +106,14 @@ pub struct DisplayedField {
     wide_field: bool
     line_w: f32
     value_len: u32
+    priv layer: DisplayedKey
 }
 
 /// Confirmed node index, resolved overlay flag, and modal-backdrop occlusion flag for one
-/// `KeyBind` slot captured alongside `FrameData`, so `bound_key_slot` never reads unconfirmed,
-/// resized, or aborted slab state. `occluded` is `true` for scoped `View.key` entries whose
-/// resolved scope node is fully covered by an active modal backdrop.
+/// `KeyBind` slot or displayed field layer captured alongside `FrameData`, so `bound_key_slot`
+/// never reads unconfirmed, resized, or aborted slab state. `occluded` is `true` for scoped
+/// `View.key` entries whose resolved scope node is fully covered by an active modal backdrop, and
+/// stays `false` for field layers (field occlusion lives in `FrameData.occluded`).
 @derive(Copy, Eq)
 pub struct DisplayedKey { node: u32, overlay: bool, occluded: bool = false }
 
@@ -122,6 +124,7 @@ pub struct FrameData {
     /// Kept separate from `RouteTable.rows` so offscreen controls stay unpickable with no
     /// displayed route (`Scene.control` stays `.None`) while typing and IME commits still route.
     focused_field: Option<ui.authority.FieldRoute> = .None
+    priv focused_field_layer: Option<DisplayedKey> = .None
     focused_input: Option<FocusedInputRoute> = .None
     top_modal: Option<u32> = .None
     tabs: Vec<ui.authority.Target>
@@ -249,6 +252,7 @@ fn push_field(mut r: Routing, target: ui.authority.Target, decl: Decl, laid: Lai
                 wide_field: slide_min_w > text_rect.w
                 line_w: field_line_width(decl, laid, f, stops)
                 value_len: f.value_len
+                layer: field_displayed_layer(shown, f)
             })
         }
         if f.editor is .Some(link) { r.staged.editors.push(link) }
@@ -286,12 +290,17 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
     } else {
         ui.authority.Region { x: rect.x, y: rect.y, w: rect.w, h: rect.h, target: .None }
     }
-    let root = shown.rotation_from
-    if h.node.to_u64() >= root && h.node.to_u64() < shown.rotation_end {
-        let box = shown.presented[root]
-        area.degrees = shown.style[root].rotation
-        area.pivot_x = box.x + box.w * shown.style[root].anchor_x
-        area.pivot_y = box.y + box.h * shown.style[root].anchor_y
+    let node_ix = h.node.to_u64()
+    for k in 0u64..shown.card_count.to_u64() {
+        let c = shown.cards[k]
+        if !c.is_stretch() && node_ix >= c.from && node_ix < c.end {
+            let root = c.from
+            let box = shown.presented[root]
+            area.degrees = shown.style[root].rotation
+            area.pivot_x = box.x + box.w * shown.style[root].anchor_x
+            area.pivot_y = box.y + box.h * shown.style[root].anchor_y
+            break
+        }
     }
     if h.blocks { add_region(mut r, h.overlay, area) }
     if !(h.kind is .Button | .Scroll) { return }
@@ -322,9 +331,8 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
 /// for external callers that re-project routes after a frame step.
 pub fn Routing.prepare(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership,
     d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop]) -> bool {
-    let vw = if laid.target.len() > 0 { laid.target[0].w } else { 0.0 }
-    let vh = if laid.target.len() > 0 { laid.target[0].h } else { 0.0 }
-    let _ = r.prepare_at(mut latch, m, d, laid, shown, hits, fields, stops, false, 0.0, 0.0, vw, vh, ui.Id.none(), false)
+    let _ = r.prepare_at(mut latch, m, d, laid, shown, hits, fields, stops,
+        false, 0.0, 0.0, ui.Id.none(), false)
     r.prepared is .Some(_)
 }
 
@@ -398,11 +406,11 @@ priv fn focused_offscreen_input(window: u64, m: Membership, d: Decl, shown: Show
     .None
 }
 
-priv fn collect_modal_backdrops(d: Decl, s: Shown, vw: f32, vh: f32, mut out: Vec<u32>) -> Option<u32> {
+priv fn collect_modal_backdrops(d: Decl, s: Shown, mut out: Vec<u32>) -> Option<u32> {
     out.clear()
     if !d.has_overlay || d.len() == 0 || d.len() != s.exiting_from.to_u64() { return .None }
-    let has_vp = std.f32.is_finite(vw) && std.f32.is_finite(vh) && vw > 0.0 && vh > 0.0
-    let vp = if has_vp { ui.Rect.new(0.0, 0.0, vw, vh) } else { ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let vp = backdrop_viewport(s)
+    let has_vp = !is_no_clip(vp)
     let n = d.len()
     if s.id.len() < n { n = s.id.len() }
     if s.alpha.len() < n { n = s.alpha.len() }
@@ -438,13 +446,15 @@ priv fn find_decl_node(d: Decl, m: Membership, use_m_index: bool, id: ui.Id) -> 
 /// Stages the frame's routes, prepares the displayed latch, and returns the hover pick.
 fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership,
     d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop],
-    pick_hover: bool, px: f32, py: f32, vw: f32, vh: f32, focus: ui.Id, use_m_index: bool) -> Option<ui.authority.Pick> {
+    pick_hover: bool, px: f32, py: f32, focus: ui.Id,
+    use_m_index: bool) -> Option<ui.authority.Pick> {
     r.revision += 1
     let stamp = ui.authority.Stamp { window: r.window, rev: r.revision }
     r.scratch.stamp = stamp
     r.staged.block = r.current
     r.staged.focus = .None
     r.staged.focused_field = .None
+    r.staged.focused_field_layer = .None
     r.staged.focused_input = .None
     r.staged.top_modal = .None
     r.staged.keys.clear()
@@ -465,13 +475,15 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
     r.hover_path.reserve(r.staged.inputs.len())
     r.published_path.reserve(r.staged.inputs.len())
     r.staged.focused_field = focused_offscreen_field(r.window, m, d, shown, fields)
+    r.staged.focused_field_layer = focused_field_layer_of(r.staged.focused_field, shown, fields)
     r.staged.focused_input = focused_offscreen_input(r.window, m, d, shown, focus, use_m_index)
     let aligned = d.len() == shown.exiting_from.to_u64()
     let top_modal = if aligned && d.has_overlay {
-        collect_modal_backdrops(d, shown, vw, vh, mut r.backdrops)
+        collect_modal_backdrops(d, shown, mut r.backdrops)
     } else {
         Option<u32>.None
     }
+    let span = FrameSpan {}
     if r.current is .Some(_) && d.keys.len() > 0 && aligned {
         r.staged.top_modal = top_modal
         for k in d.keys {
@@ -494,7 +506,8 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
                             node = ix
                             overlay = u < shown.style.len() && shown.style[u].overlay
                             if !is_owned && r.backdrops.len() > 0
-                                && node_occluded_by(d, shown, u, r.backdrops.view_of()) {
+                                && node_occluded_by_cached(
+                                    d, shown, u, r.backdrops.view_of(), mut span) {
                                 occluded = true
                             }
                         }
@@ -509,7 +522,7 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
         for i in 0..d.len() {
             if i >= shown.id.len() || shown.id[i] != d.id[i] { continue }
             if is_occlusion_target(d, i, focus) {
-                if node_occluded_by(d, shown, i, bds) {
+                if node_occluded_by_cached(d, shown, i, bds, mut span) {
                     r.staged.occluded.push(d.id[i])
                 }
             }
@@ -520,7 +533,7 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
                 let i = ix.to_u64()
                 if i < shown.id.len() && shown.id[i] == k.owner
                     && !is_occlusion_target(d, i, focus)
-                    && node_occluded_by(d, shown, i, bds) {
+                    && node_occluded_by_cached(d, shown, i, bds, mut span) {
                     if !r.staged.is_occluded(k.owner) {
                         r.staged.occluded.push(k.owner)
                     }
@@ -535,6 +548,7 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
         r.scratch.fields.clear()
         r.scratch.stops.clear()
         r.staged.focused_field = .None
+        r.staged.focused_field_layer = .None
         r.staged.focused_input = .None
         r.staged.top_modal = .None
         r.staged.keys.clear()
@@ -554,6 +568,7 @@ pub fn Routing.submit(mut r: Routing, mut latch: ui.authority.DisplayedLatch, re
     r.staged = move old
     r.staged.focus = .None
     r.staged.focused_field = .None
+    r.staged.focused_field_layer = .None
     r.staged.focused_input = .None
     r.staged.top_modal = .None
     r.staged.keys.clear()
@@ -574,6 +589,7 @@ pub fn Routing.confirm(mut r: Routing, mut latch: ui.authority.DisplayedLatch,
     r.submitted.block = .None
     r.submitted.focus = .None
     r.submitted.focused_field = .None
+    r.submitted.focused_field_layer = .None
     r.submitted.focused_input = .None
     r.submitted.top_modal = .None
     r.submitted.keys.clear()
@@ -773,6 +789,43 @@ fn field_in_list(list: Vec<DisplayedField>, target: ui.authority.Target) -> Opti
         if df.target == target { return .Some(df) }
     }
     .None
+}
+
+priv fn empty_displayed_layer() -> DisplayedKey {
+    DisplayedKey { node: ui.NO_NODE, overlay: false }
+}
+
+priv fn field_displayed_layer(shown: Shown, field: FieldBinding) -> DisplayedKey {
+    let index = field.node.to_u64()
+    if index >= shown.id.len() || shown.id[index] != field.id {
+        return empty_displayed_layer()
+    }
+    let overlay = index < shown.style.len() && shown.style[index].overlay
+    DisplayedKey { node: field.node, overlay }
+}
+
+priv fn focused_field_layer_of(
+    route: Option<ui.authority.FieldRoute>,
+    shown: Shown,
+    fields: [FieldBinding],
+) -> Option<DisplayedKey> {
+    let .Some(found) = route else { return .None }
+    for field in fields {
+        if field.id.bits == found.target.owner.key {
+            return .Some(field_displayed_layer(shown, field))
+        }
+    }
+    .None
+}
+
+/// Returns the confirmed `(node, overlay)` layer of an onscreen or focused offscreen single-line
+/// field in `frame`, or `NO_NODE` when absent.
+priv fn displayed_field_layer(frame: FrameData, target: ui.authority.Target) -> DisplayedKey {
+    if field_in_list(frame.fields, target) is .Some(displayed) { return displayed.layer }
+    if frame.focused_field is .Some(offscreen) && offscreen.target == target {
+        if frame.focused_field_layer is .Some(offscreen_layer) { return offscreen_layer }
+    }
+    empty_displayed_layer()
 }
 
 namespace ui
